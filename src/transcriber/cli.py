@@ -24,6 +24,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--title", help="title for the transcript")
     parser.add_argument("--names", help="speaker names in order of first speaking, comma separated")
     parser.add_argument("--model", type=Path, help="whisper.cpp model file")
+    parser.add_argument(
+        "--language",
+        help="language code such as en; the language is guessed if it is left out",
+    )
     parser.add_argument("-o", "--output", type=Path, help="Markdown file to write")
     parser.add_argument(
         "--auto-captions", action="store_true", help="accept YouTube's automatic captions"
@@ -124,7 +128,11 @@ def _process(
                 model = Path(environment)
         if model is None:
             raise TranscriberError("speech recognition needs --model or TRANSCRIBER_MODEL")
-        words = speech.recognise(audio, model)
+        language = (args.language or "").strip()
+        if language:
+            words = speech.recognise(audio, model, language=language)
+        else:
+            words = speech.recognise(audio, model)
 
     if not words:
         raise TranscriberError("no speech found")
