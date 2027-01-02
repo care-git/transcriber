@@ -1,5 +1,6 @@
 """Work out who is speaking."""
 
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -56,6 +57,7 @@ def gpu_name() -> str | None:
 
 def run_pipeline(audio: Audio, device: str) -> list[Turn]:
     """Run pyannote on one device: "cuda", "mps" or "cpu"."""
+    os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "0")
     import torch
     from pyannote.audio import Pipeline
 

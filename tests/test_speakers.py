@@ -1,11 +1,23 @@
+import importlib
+import os
 import struct
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 from transcriber.speakers import assign_speakers, find_turns, gpu_name, run_pipeline
 from transcriber.types import SAMPLE_RATE, Audio, TranscriberError, Turn, Word
+
+METRICS = "PYANNOTE_METRICS_ENABLED"
+
+
+@pytest.fixture(autouse=True)
+def clean_metrics_env(monkeypatch):
+    """Start each test without the variable and remove it again afterwards."""
+    monkeypatch.delenv(METRICS, raising=False)
+    yield
+    os.environ.pop(METRICS, None)
 
 
 def test_assigns_most_overlapping_speaker():
@@ -230,3 +242,49 @@ def test_find_turns_cpu_failure_mentions_hugging_face(monkeypatch):
         find_turns(Audio(b"\0\0"))
     assert "model failed" in str(caught.value)
     assert "hf auth login" in str(caught.value)
+
+
+def test_run_pipeline_disables_metrics_before_importing_pyannote(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", fake_torch())
+    seen = []
+
+    class FakeModule(ModuleType):
+        def __getattr__(self, name):
+            if name == "Pipeline":
+                seen.append(os.environ.get(METRICS))
+                return fake_pyannote([]).Pipeline
+            raise AttributeError(name)
+
+    monkeypatch.setitem(sys.modules, "pyannote.audio", FakeModule("pyannote.audio"))
+
+    run_pipeline(Audio(b"\0\0"), "cpu")
+
+    assert seen == ["0"]
+    assert os.environ[METRICS] == "0"
+
+
+def test_run_pipeline_keeps_existing_metrics_setting(monkeypatch):
+    monkeypatch.setenv(METRICS, "keep-me")
+    log = []
+    monkeypatch.setitem(sys.modules, "torch", fake_torch())
+    monkeypatch.setitem(
+        sys.modules, "pyannote.audio", SimpleNamespace(Pipeline=fake_pyannote(log).Pipeline)
+    )
+
+    run_pipeline(Audio(b"\0\0"), "cpu")
+
+    assert os.environ[METRICS] == "keep-me"
+    assert log[0] == ("from_pretrained", "pyannote/speaker-diarization-community-1")
+
+
+def test_gpu_name_does_not_set_metrics(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", fake_torch(cuda=True))
+    assert gpu_name() == "cuda"
+    assert METRICS not in os.environ
+
+
+def test_importing_speakers_does_not_set_metrics(monkeypatch):
+    import transcriber.speakers
+
+    importlib.reload(transcriber.speakers)
+    assert METRICS not in os.environ
