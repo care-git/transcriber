@@ -1,11 +1,16 @@
+import array
 import io
 import json
+import sys
 import wave
 
 import pytest
 
 from transcriber.speech import parse_result, recognise
 from transcriber.types import SAMPLE_RATE, Audio, TranscriberError, Word
+
+_BLOCK_SAMPLES = 1600
+_LOUD = 1000
 
 
 def test_parse_result_from_issue_example():
@@ -161,6 +166,54 @@ def full_json(text=" Hi"):
             ]
         }
     ).encode("utf-8")
+
+
+def sound(*runs):
+    """Build 16-bit mono sound out of (block count, sample value) runs."""
+    samples = array.array("h")
+    for count, value in runs:
+        samples.extend([value] * (count * _BLOCK_SAMPLES))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples.tobytes()
+
+
+def json_words(*spans):
+    """Whisper output placing one word per span of seconds."""
+    result = {
+        "transcription": [
+            {
+                "text": "",
+                "offsets": {"from": 0, "to": 0},
+                "tokens": [
+                    {
+                        "text": f" word{i}",
+                        "offsets": {"from": round(start * 1000), "to": round(end * 1000)},
+                    }
+                    for i, (start, end) in enumerate(spans)
+                ],
+            }
+        ]
+    }
+    return json.dumps(result).encode("utf-8")
+
+
+def recognise_with(monkeypatch, tmp_path, pcm, stdout=None):
+    """Run recognise against a fake whisper-cli, returning the words and the sound sent."""
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+    seen = {}
+
+    def run(args, **kwargs):
+        seen["kwargs"] = kwargs
+        return Result(stdout=full_json() if stdout is None else stdout)
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    words = recognise(Audio(pcm), model)
+    with wave.open(io.BytesIO(seen["kwargs"]["input"]), "rb") as wav_file:
+        sent = wav_file.readframes(wav_file.getnframes())
+    return words, sent
 
 
 def test_sends_complete_wav_and_parses_json(monkeypatch, tmp_path, capsys):
@@ -623,3 +676,92 @@ def test_unknown_language_raises_without_retry_or_cpu_warning(monkeypatch, tmp_p
     err = capsys.readouterr().err
     assert "CPU" not in err
     assert "warning" not in err
+
+
+def test_silence_shorter_than_two_seconds_is_left_alone(monkeypatch, tmp_path):
+    pcm = sound((10, _LOUD), (19, 0), (10, _LOUD))
+    stdout = json_words((1.0, 1.5), (90.0, 91.0))
+
+    words, sent = recognise_with(monkeypatch, tmp_path, pcm, stdout)
+
+    assert words == [Word(1.0, 1.5, "word0"), Word(90.0, 91.0, "word1")]
+    assert sent == pcm
+
+
+def test_long_silence_is_cut_out_and_words_are_moved_back(monkeypatch, tmp_path):
+    pcm = sound((50, _LOUD), (100, 0), (50, _LOUD))
+    stdout = json_words((1.0, 2.0), (5.1, 5.9))
+
+    words, sent = recognise_with(monkeypatch, tmp_path, pcm, stdout)
+
+    assert sent == pcm[: 84800 * 2] + pcm[235200 * 2 :]
+    assert words == [Word(1.0, 2.0, "word0"), Word(14.7, 15.3, "word1")]
+
+
+def test_silence_at_the_start_keeps_no_blocks_of_its_own(monkeypatch, tmp_path):
+    pcm = sound((100, 0), (50, _LOUD))
+    stdout = json_words((0.2, 0.8))
+
+    words, sent = recognise_with(monkeypatch, tmp_path, pcm, stdout)
+
+    assert sent == pcm[155200 * 2 :]
+    assert words == [Word(9.9, 10.5, "word0")]
+
+
+def test_silence_at_the_end_keeps_no_blocks_of_its_own(monkeypatch, tmp_path):
+    pcm = sound((50, _LOUD), (100, 0))
+    stdout = json_words((1.0, 1.5))
+
+    words, sent = recognise_with(monkeypatch, tmp_path, pcm, stdout)
+
+    assert sent == pcm[: 84800 * 2]
+    assert words == [Word(1.0, 1.5, "word0")]
+
+
+def test_whole_recording_silent_runs_nothing(monkeypatch, tmp_path):
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr(
+        "transcriber.speech.subprocess.run", lambda args, **kwargs: pytest.fail("ran")
+    )
+
+    assert recognise(Audio(sound((25, 0))), model) == []
+
+
+def test_twenty_quiet_blocks_are_enough_to_cut(monkeypatch, tmp_path):
+    pcm = sound((5, _LOUD), (20, 0), (5, _LOUD))
+    stdout = json_words((0.6, 0.9))
+
+    words, sent = recognise_with(monkeypatch, tmp_path, pcm, stdout)
+
+    assert sent == pcm[: 12800 * 2] + pcm[35200 * 2 :]
+    assert words == [Word(2.2, 2.3, "word0")]
+
+
+def test_word_ending_in_the_quiet_blocks_of_a_part_goes_to_the_next_one(monkeypatch, tmp_path):
+    pcm = sound((50, _LOUD), (100, 0), (50, _LOUD))
+    stdout = json_words((4.85, 5.35))
+
+    words, _ = recognise_with(monkeypatch, tmp_path, pcm, stdout)
+
+    assert words == [Word(14.7, 14.75, "word0")]
+
+
+def test_words_are_clamped_to_the_part_they_land_in(monkeypatch, tmp_path):
+    pcm = sound((50, _LOUD), (100, 0), (50, _LOUD))
+    stdout = json_words((5.2, 5.4), (99.0, 99.5))
+
+    words, _ = recognise_with(monkeypatch, tmp_path, pcm, stdout)
+
+    assert words == [Word(14.7, 14.8, "word0"), Word(20.0, 20.0, "word1")]
+
+
+def test_odd_length_pcm_with_a_long_silence(monkeypatch, tmp_path):
+    pcm = sound((50, _LOUD), (100, 0), (50, _LOUD)) + b"\x7f"
+    stdout = json_words((5.1, 5.9))
+
+    words, sent = recognise_with(monkeypatch, tmp_path, pcm, stdout)
+
+    assert sent == pcm[: 84800 * 2] + pcm[235200 * 2 : 640000]
+    assert words == [Word(14.7, 15.3, "word0")]
