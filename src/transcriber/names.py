@@ -26,6 +26,32 @@ _NOT_NAME_WORDS = frozenset(
         "featuring",
     }
 )
+_TITLES = frozenset({"Dr", "Mr", "Mrs", "Ms", "Prof"})
+_BEFORE_INTERVIEW_STOP_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "big",
+        "complete",
+        "exclusive",
+        "extended",
+        "final",
+        "first",
+        "full",
+        "job",
+        "last",
+        "live",
+        "new",
+        "news",
+        "podcast",
+        "radio",
+        "rare",
+        "tv",
+        "video",
+    }
+)
+_PERIOD_GAP = re.compile(r"\.[ \t]*")
 
 
 def name_speakers(words: Sequence[Word], names: Sequence[str]) -> list[Word]:
@@ -70,20 +96,108 @@ def _cue_length(line: str, tokens: list[re.Match[str]], index: int) -> int:
     return 0
 
 
+def _name_item(line: str, tokens: list[re.Match[str]], index: int) -> tuple[str, bool, int] | None:
+    """Return the word as written, whether it is an initial, and where it ends."""
+    if index >= len(tokens):
+        return None
+    token = tokens[index]
+    word = token.group()
+    if not _is_name_word(word):
+        return None
+    end = token.end()
+    if word in _TITLES:
+        if line[end : end + 1] == ".":
+            return word + ".", False, end + 1
+        return word, False, end
+    if len(word) == 1 and word.isupper() and line[end : end + 1] == ".":
+        return word + ".", True, end + 1
+    return word, False, end
+
+
 def _parse_name(line: str, tokens: list[re.Match[str]], start: int) -> tuple[list[str], int] | None:
-    if start >= len(tokens) or not _is_name_word(tokens[start].group()):
+    first = _name_item(line, tokens, start)
+    if first is None:
         return None
-    words = [tokens[start].group()]
-    index = start + 1
-    while index < len(tokens) and _is_name_word(tokens[index].group()):
-        gap = line[tokens[index - 1].end() : tokens[index].start()]
+    words: list[str] = []
+    parts: list[str] = []
+    initials: list[bool] = []
+    title = tokens[start].group() in _TITLES
+    index = start
+    previous_end: int | None = None
+    previous_initial = False
+    if title:
+        text, _, title_end = first
+        words.append(text)
+        parts.append(text)
+        initials.append(False)
+        index = start + 1
+        if index >= len(tokens):
+            return None
+        gap = line[title_end : tokens[index].start()]
         if not gap.isspace():
+            return None
+        previous_end = title_end
+        previous_initial = False
+    while index < len(tokens):
+        item = _name_item(line, tokens, index)
+        if item is None:
             break
-        words.append(tokens[index].group())
+        text, is_initial, end = item
+        gap = ""
+        if previous_end is not None:
+            gap = line[previous_end : tokens[index].start()]
+            if not gap.isspace() and not (previous_initial and gap == ""):
+                break
+        words.append(text)
+        initials.append(is_initial)
+        if previous_initial and gap == "" and parts:
+            parts[-1] += text
+        else:
+            parts.append(text)
+        previous_end = end
+        previous_initial = is_initial
         index += 1
-    if len(words) not in (2, 3):
+    if not words or initials[-1]:
         return None
-    return words, index
+    if title:
+        if len(words) - 1 not in (1, 2, 3):
+            return None
+    elif len(words) not in (2, 3):
+        return None
+    return parts, index
+
+
+def _joins_name_words(line: str, tokens: list[re.Match[str]], index: int) -> bool:
+    previous = tokens[index - 1].group()
+    gap = line[tokens[index - 1].end() : tokens[index].start()]
+    if gap.isspace():
+        return True
+    is_initial = len(previous) == 1 and previous.isupper()
+    return (is_initial or previous in _TITLES) and _PERIOD_GAP.fullmatch(gap) is not None
+
+
+def _name_before_interview(line: str, tokens: list[re.Match[str]], index: int) -> str | None:
+    if index == 0:
+        return None
+    gap = line[tokens[index - 1].end() : tokens[index].start()]
+    if not gap.isspace() or not _is_name_word(tokens[index - 1].group()):
+        return None
+    start = index - 1
+    while start > 0:
+        if not _is_name_word(tokens[start - 1].group()):
+            break
+        if not _joins_name_words(line, tokens, start):
+            break
+        start -= 1
+    row = tokens[start:index]
+    if any(token.group().lower() in _BEFORE_INTERVIEW_STOP_WORDS for token in row):
+        return None
+    if row[-1].group().lower().endswith(("'s", "’s")):
+        return None
+    parsed = _parse_name(line, tokens, start)
+    if parsed is None or parsed[1] != index:
+        return None
+    return " ".join(parsed[0])
 
 
 def _after_and(line: str, tokens: list[re.Match[str]], and_index: int) -> int | None:
@@ -135,6 +249,10 @@ def _names_in_text(text: str) -> list[str]:
         tokens = list(_WORD.finditer(line))
         index = 0
         while index < len(tokens):
+            if tokens[index].group().lower() == "interview":
+                before = _name_before_interview(line, tokens, index)
+                if before is not None:
+                    names.append(before)
             cue_length = _cue_length(line, tokens, index)
             if not cue_length:
                 index += 1

@@ -109,6 +109,89 @@ def test_three_word_names_and_non_names():
     assert suggest_names("Anna Smith and Ben Jones", "", "") == []
 
 
+def test_initials():
+    assert suggest_names("A chat with Samuel L. Jackson", "", "") == ["Samuel L. Jackson"]
+    assert suggest_names("Guest: J.K. Rowling", "", "") == ["J.K. Rowling"]
+    assert suggest_names("Guest: J. K. Rowling", "", "") == ["J. K. Rowling"]
+    assert suggest_names("with A. Smith and B. C. Jones", "", "") == [
+        "A. Smith",
+        "B. C. Jones",
+    ]
+    assert suggest_names("with J. Smith", "", "") == ["J. Smith"]
+    assert suggest_names("with J.", "", "") == []
+    assert suggest_names("with Anna J.", "", "") == []
+
+
+def test_titles():
+    assert suggest_names("with Dr. Jane Smith and Prof Lee", "", "") == [
+        "Dr. Jane Smith",
+        "Prof Lee",
+    ]
+    assert suggest_names("with Mr Smith and Mrs. Jones", "", "") == [
+        "Mr Smith",
+        "Mrs. Jones",
+    ]
+    assert suggest_names("with Ms. Cara Lee and Dr. J. Smith", "", "") == [
+        "Ms. Cara Lee",
+        "Dr. J. Smith",
+    ]
+    assert suggest_names("with Dr. Jane Smith Marie Jones", "", "") == []
+    assert suggest_names("with Dr", "", "") == []
+
+
+def test_name_directly_before_interview():
+    assert suggest_names("Jack Reacher's creator (Lee Child Interview)", "", "") == ["Lee Child"]
+    assert suggest_names("Anna Smith interview", "", "") == ["Anna Smith"]
+    assert suggest_names("Anna Smith INTERVIEW", "", "") == ["Anna Smith"]
+    assert suggest_names("Anna Smith interviews", "", "") == []
+    assert suggest_names("Anna Smith, interview", "", "") == []
+
+
+def test_interview_with_and_before_together():
+    assert suggest_names("Lee Child interview with Anna Smith", "", "") == [
+        "Lee Child",
+        "Anna Smith",
+    ]
+    assert suggest_names("Interview with Anna Smith", "", "") == ["Anna Smith"]
+    assert suggest_names("The Interview with Anna Smith", "", "") == ["Anna Smith"]
+
+
+def test_name_before_interview_stop_words():
+    for word in (
+        "a",
+        "an",
+        "the",
+        "big",
+        "complete",
+        "exclusive",
+        "extended",
+        "final",
+        "first",
+        "full",
+        "job",
+        "last",
+        "live",
+        "new",
+        "news",
+        "podcast",
+        "radio",
+        "rare",
+        "tv",
+        "video",
+    ):
+        title = f"The {word.title()} Interview"
+        assert suggest_names(title, "", "") == [], title
+    assert suggest_names("The Full Interview", "", "") == []
+    assert suggest_names("The Big News Podcast Interview", "", "") == []
+
+
+def test_name_before_interview_rejects_possessive_and_extra_words():
+    assert suggest_names("Anna Smith's interview", "", "") == []
+    assert suggest_names("Anna Smith’s interview", "", "") == []
+    assert suggest_names("Anna Marie Smith Ben Jones interview", "", "") == []
+    assert suggest_names("Anna interview", "", "") == []
+
+
 def _inputs(monkeypatch, answers):
     given = iter(answers)
     calls = []
