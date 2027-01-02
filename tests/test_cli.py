@@ -70,8 +70,9 @@ def _wire(monkeypatch, words=None, turns=None, pyannote=True):
         log["load"] = path
         return audio
 
-    def recognise(audio_arg, model):
+    def recognise(audio_arg, model, **kwargs):
         log["recognise"] = (audio_arg, model)
+        log["recognise_kwargs"] = kwargs
         return list(words)
 
     def find_turns(audio_arg):
@@ -128,6 +129,74 @@ def test_command_line_model_beats_environment(monkeypatch, tmp_path):
     assert main(["talk.mp4", "--model", "cli.bin", "-o", str(output)]) == 0
 
     assert log["recognise"][1] == Path("cli.bin")
+
+
+def test_language_is_passed_to_recognise(monkeypatch, tmp_path):
+    log, audio = _wire(monkeypatch)
+    output = tmp_path / "out.md"
+
+    assert main(["talk.mp4", "--model", "m.bin", "--language", "fr", "-o", str(output)]) == 0
+
+    assert log["recognise"] == (audio, Path("m.bin"))
+    assert log["recognise_kwargs"] == {"language": "fr"}
+
+
+def test_language_omitted_calls_recognise_without_language(monkeypatch, tmp_path):
+    log, audio = _wire(monkeypatch)
+    output = tmp_path / "out.md"
+
+    assert main(["talk.mp4", "--model", "m.bin", "-o", str(output)]) == 0
+
+    assert log["recognise"] == (audio, Path("m.bin"))
+    assert log["recognise_kwargs"] == {}
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_language_calls_recognise_without_language(monkeypatch, tmp_path, value):
+    log, _ = _wire(monkeypatch)
+    output = tmp_path / "out.md"
+
+    assert main(["talk.mp4", "--model", "m.bin", "--language", value, "-o", str(output)]) == 0
+
+    assert log["recognise_kwargs"] == {}
+
+
+def test_language_with_spaces_around_it_is_trimmed(monkeypatch, tmp_path):
+    log, _ = _wire(monkeypatch)
+    output = tmp_path / "out.md"
+
+    assert main(["talk.mp4", "--model", "m.bin", "--language", " fr ", "-o", str(output)]) == 0
+
+    assert log["recognise_kwargs"] == {"language": "fr"}
+
+
+def test_language_help_says_code_and_guessing():
+    text = " ".join(cli.build_parser().format_help().split())
+
+    assert "--language" in text
+    assert "language code such as en" in text
+    assert "guessed" in text
+    assert "left out" in text
+
+
+def test_language_does_not_matter_for_youtube_captions(monkeypatch, tmp_path):
+    monkeypatch.delenv("TRANSCRIBER_MODEL", raising=False)
+    log, _ = _wire(monkeypatch)
+    video = Video(
+        link="https://youtu.be/dQw4w9WgXcQ",
+        title="Talk",
+        channel="",
+        description="",
+        path=Path("/nowhere/v.mp4"),
+        captions=(Word(0, 1, "captioned"),),
+    )
+    monkeypatch.setattr(cli.youtube, "fetch", lambda link, folder, automatic: video)
+    output = tmp_path / "out.md"
+
+    assert main(["https://youtu.be/dQw4w9WgXcQ", "--language", "fr", "-o", str(output)]) == 0
+
+    assert "recognise" not in log
+    assert "captioned" in output.read_text(encoding="utf-8")
 
 
 def test_missing_model_error(monkeypatch, tmp_path, capsys):
