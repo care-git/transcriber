@@ -455,3 +455,171 @@ def test_both_runs_fail_mentions_model_may_be_damaged(monkeypatch, tmp_path):
     assert "map::at" in message
     assert "ggml-model.bin" in message
     assert "damaged" in message
+
+
+def test_language_is_passed_to_dash_l(monkeypatch, tmp_path):
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+    seen = {}
+
+    def run(args, **kwargs):
+        seen["args"] = args
+        return Result(stdout=full_json())
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    recognise(Audio(b"\x00\x00"), model, language="fr")
+
+    args = seen["args"]
+    assert args[args.index("-l") + 1] == "fr"
+
+
+def test_language_is_passed_to_dash_l_on_cpu_retry(monkeypatch, tmp_path):
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+    calls = []
+    responses = [
+        Result(stderr=b"no gpu", returncode=1),
+        Result(stdout=full_json(" Hello")),
+    ]
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return responses.pop(0)
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    result = recognise(Audio(b"\x01\x02" * 100), model, language="de")
+
+    assert result == [Word(0.0, 0.5, "Hello")]
+    assert len(calls) == 2
+    assert calls[0][calls[0].index("-l") + 1] == "de"
+    assert calls[1][calls[1].index("-l") + 1] == "de"
+    assert "-ng" in calls[1]
+
+
+def test_given_language_has_no_guess_line_and_no_warning(monkeypatch, tmp_path, capsys):
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+
+    def run(args, **kwargs):
+        assert args[args.index("-l") + 1] == "en"
+        return Result(stdout=full_json(), stderr=b"whisper detail line\n")
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    result = recognise(Audio(b"\x00\x00"), model, language="en")
+
+    assert result == [Word(0.0, 0.5, "Hi")]
+    assert capsys.readouterr().err == ""
+
+
+def test_low_confidence_language_warns(monkeypatch, tmp_path, capsys):
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+
+    def run(args, **kwargs):
+        return Result(
+            stdout=full_json(),
+            stderr=b"whisper_full_with_state: auto-detected language: zh (p = 0.244320)\n",
+        )
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    result = recognise(Audio(b"\x00\x00"), model)
+
+    assert result == [Word(0.0, 0.5, "Hi")]
+    err = capsys.readouterr().err
+    assert "warning" in err
+    assert "zh" in err
+    assert "24%" in err
+    assert "--language" in err
+
+
+def test_confidence_at_threshold_does_not_warn(monkeypatch, tmp_path, capsys):
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+
+    def run(args, **kwargs):
+        return Result(
+            stdout=full_json(),
+            stderr=b"whisper_full_with_state: auto-detected language: en (p = 0.800000)\n",
+        )
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    result = recognise(Audio(b"\x00\x00"), model)
+
+    assert result == [Word(0.0, 0.5, "Hi")]
+    assert capsys.readouterr().err == ""
+
+
+def test_high_confidence_language_does_not_warn(monkeypatch, tmp_path, capsys):
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+
+    def run(args, **kwargs):
+        return Result(
+            stdout=full_json(),
+            stderr=b"whisper_full_with_state: auto-detected language: en (p = 0.950000)\n",
+        )
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    result = recognise(Audio(b"\x00\x00"), model)
+
+    assert result == [Word(0.0, 0.5, "Hi")]
+    assert capsys.readouterr().err == ""
+
+
+def test_cpu_and_language_warnings_together(monkeypatch, tmp_path, capsys):
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+
+    def run(args, **kwargs):
+        return Result(
+            stdout=full_json(),
+            stderr=(
+                b"whisper_full: no GPU found, falling back to CPU\n"
+                b"whisper_full_with_state: auto-detected language: zh (p = 0.244320)\n"
+            ),
+        )
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    result = recognise(Audio(b"\x00\x00"), model)
+
+    assert result == [Word(0.0, 0.5, "Hi")]
+    err = capsys.readouterr().err
+    assert "CPU" in err
+    assert "zh" in err
+    assert "24%" in err
+    assert "--language" in err
+
+
+def test_unknown_language_raises_without_retry_or_cpu_warning(monkeypatch, tmp_path, capsys):
+    model = tmp_path / "ggml-model.bin"
+    model.write_bytes(b"model")
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return Result(
+            stdout=b"",
+            stderr=b"error: unknown language 'xx'\nmany lines of help\nmore help\n",
+        )
+
+    monkeypatch.setattr("transcriber.speech.shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr("transcriber.speech.subprocess.run", run)
+    with pytest.raises(TranscriberError) as excinfo:
+        recognise(Audio(b"\x00\x00"), model, language="xx")
+
+    message = str(excinfo.value)
+    assert "unknown language" in message
+    assert "xx" in message
+    assert "ggml-model.bin" not in message
+    assert "damaged" not in message
+    assert len(calls) == 1
+    err = capsys.readouterr().err
+    assert "CPU" not in err
+    assert "warning" not in err

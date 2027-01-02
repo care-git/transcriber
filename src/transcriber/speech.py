@@ -13,6 +13,22 @@ from .types import SAMPLE_RATE, Audio, TranscriberError, Word
 
 _SPECIAL_TOKEN = re.compile(r"^(?:\[_[^\]]*\]|<\|.*\|>)$")
 _SOUND_TAG = re.compile(r"^(?:\[[^\]]*\]|\([^)]*\))$")
+_LANGUAGE_GUESS = re.compile(r"auto-detected language: (\S+) \(p = ([0-9.]+)\)")
+
+
+def _warn_low_language_confidence(error: str) -> None:
+    """Warn when whisper.cpp guessed the language with low confidence."""
+    match = _LANGUAGE_GUESS.search(error)
+    if match is None:
+        return
+    language = match.group(1)
+    confidence = float(match.group(2))
+    if confidence >= 0.8:
+        return
+    print(
+        f"warning: language guessed as {language} ({confidence:.0%}); use --language to choose it",
+        file=sys.stderr,
+    )
 
 
 def parse_result(result: dict) -> list[Word]:
@@ -69,7 +85,7 @@ def _run_whisper(args: list[str], wav: bytes) -> tuple[dict | None, str]:
     return parsed, error
 
 
-def recognise(audio: Audio, model: Path) -> list[Word]:
+def recognise(audio: Audio, model: Path, language: str = "auto") -> list[Word]:
     """Recognise speech on the graphics card, falling back to the CPU with a warning."""
     whisper = shutil.which("whisper-cli")
     if whisper is None:
@@ -95,10 +111,12 @@ def recognise(audio: Audio, model: Path) -> list[Word]:
         "-",
         "-ojf",
         "-l",
-        "auto",
+        language,
     ]
     parsed, error = _run_whisper(args, wav)
     if parsed is None:
+        if "unknown language" in error:
+            raise TranscriberError(f"unknown language: {language}")
         print("warning: whisper-cli failed, retrying on CPU", file=sys.stderr)
         parsed, error = _run_whisper([*args, "-ng"], wav)
         if parsed is None:
@@ -114,4 +132,5 @@ def recognise(audio: Audio, model: Path) -> list[Word]:
             "warning: no GPU found, using the CPU; recognition will be slow",
             file=sys.stderr,
         )
+    _warn_low_language_confidence(error)
     return parse_result(parsed)
