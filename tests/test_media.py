@@ -1,7 +1,13 @@
+import shutil
+import subprocess
+from array import array
+
 import pytest
 
 from transcriber import media
 from transcriber.types import SAMPLE_RATE, TranscriberError
+
+FFMPEG = shutil.which("ffmpeg")
 
 
 class Result:
@@ -89,3 +95,58 @@ def test_ffmpeg_failure_names_file(monkeypatch, tmp_path):
     )
     with pytest.raises(TranscriberError, match="talk.mp4"):
         media.load_file(path)
+
+
+def make_late_sound_mkv(path):
+    """A six second picture with a tone whose sound starts two seconds late."""
+    subprocess.run(
+        [
+            FFMPEG,
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=10:duration=6",
+            "-itsoffset",
+            "2",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=0.8*sin(2*PI*440*t):s=44100:d=4",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def first_loud_time(pcm):
+    """Seconds from the start of the sound to the first 100 ms window with a tone."""
+    samples = array("h")
+    samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+    window = SAMPLE_RATE // 10
+    for i in range(0, len(samples) - window, window):
+        chunk = samples[i : i + window]
+        if sum(abs(s) for s in chunk) / window > 5_000:
+            return i / SAMPLE_RATE
+    return None
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not installed")
+def test_late_sound_keeps_its_time(tmp_path):
+    path = tmp_path / "late.mkv"
+    make_late_sound_mkv(path)
+    audio = media.load_file(path)
+    start = first_loud_time(audio.pcm)
+    assert start is not None
+    assert start == pytest.approx(2.0, abs=0.2)
