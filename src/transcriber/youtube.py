@@ -145,6 +145,7 @@ def pick_captions(info: dict, automatic: bool = False) -> dict | None:
 
 
 def _clean_caption_text(text: str) -> str:
+    text = text.replace("\u200b", "").replace("\ufeff", "")
     text = re.sub(r"\[[^\]]*\]", "", text)
     return text.replace("♪", "").replace(">>", "")
 
@@ -156,6 +157,7 @@ def parse_captions(data: dict) -> list[Word]:
         return []
 
     events = []
+    seen: set[tuple[float, float, tuple[str, ...]]] = set()
     for event in raw_events:
         if not isinstance(event, dict):
             continue
@@ -164,12 +166,6 @@ def parse_captions(data: dict) -> list[Word]:
             continue
         start = float(event.get("tStartMs", 0)) / 1000
         duration = float(event.get("dDurationMs", 0)) / 1000
-        events.append((start, start + duration, segs))
-
-    words: list[Word] = []
-    for index, (event_start, event_end, segs) in enumerate(events):
-        if index + 1 < len(events):
-            event_end = min(event_end, events[index + 1][0])
 
         timed_segments: list[tuple[float, list[str]]] = []
         for seg in segs:
@@ -182,11 +178,29 @@ def parse_captions(data: dict) -> list[Word]:
             if not parts:
                 continue
             offset = float(seg.get("tOffsetMs", 0)) / 1000
-            timed_segments.append((event_start + offset, parts))
+            timed_segments.append((start + offset, parts))
 
-        for seg_index, (seg_start, parts) in enumerate(timed_segments):
-            if seg_index + 1 < len(timed_segments):
-                seg_end = timed_segments[seg_index + 1][0]
+        key = (start, duration, tuple(word for _, parts in timed_segments for word in parts))
+        if key in seen:
+            continue
+        seen.add(key)
+        events.append((start, start + duration, timed_segments))
+
+    words: list[Word] = []
+    for index, (event_start, event_end, timed_segments) in enumerate(events):
+        if index + 1 < len(events):
+            event_end = min(event_end, events[index + 1][0])
+
+        merged_segments: list[tuple[float, list[str]]] = []
+        for seg_start, parts in timed_segments:
+            if merged_segments and merged_segments[-1][0] == seg_start:
+                merged_segments[-1][1].extend(parts)
+            else:
+                merged_segments.append((seg_start, list(parts)))
+
+        for seg_index, (seg_start, parts) in enumerate(merged_segments):
+            if seg_index + 1 < len(merged_segments):
+                seg_end = merged_segments[seg_index + 1][0]
             else:
                 seg_end = event_end
             step = (seg_end - seg_start) / len(parts)

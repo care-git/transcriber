@@ -361,6 +361,122 @@ def test_parse_captions_no_events():
     assert parse_captions({"events": []}) == []
 
 
+STYLED_EVENT = {
+    "tStartMs": 1000,
+    "dDurationMs": 2000,
+    "segs": [
+        {"utf8": "\u200b", "pPenId": 1},
+        {"utf8": "\u200b \u200bHello there\u200b \u200b", "pPenId": 3},
+    ],
+}
+
+
+def test_parse_captions_styled_captions_issue_example():
+    styled = {
+        "tStartMs": 1000,
+        "dDurationMs": 2000,
+        "segs": [
+            {"utf8": "\u200b", "pPenId": 1},
+            {"utf8": "\u200b \u200bHello there\u200b \u200b", "pPenId": 4},
+        ],
+    }
+    data = {"events": [STYLED_EVENT, styled]}
+    assert parse_captions(data) == [
+        Word(1.0, 2.0, "Hello"),
+        Word(2.0, 3.0, "there"),
+    ]
+
+
+def test_parse_captions_removes_zero_width_and_bom_but_keeps_zwnj_zwjoin():
+    text = "\u200b\ufeff\u200cHello\u200d there\u200b\ufeff"
+    data = {"events": [_event(0, 2000, text)]}
+    assert parse_captions(data) == [
+        Word(0.0, 1.0, "\u200cHello\u200d"),
+        Word(1.0, 2.0, "there"),
+    ]
+
+
+def test_parse_captions_removes_zero_width_before_removing_sound_tags():
+    data = {"events": [_event(0, 1000, "[\u200bMusic\u200b]\u200b hi")]}
+    assert parse_captions(data) == [Word(0.0, 1.0, "hi")]
+
+
+def test_parse_captions_skips_duplicate_events_not_only_adjacent():
+    data = {
+        "events": [
+            _event(1000, 2000, "Hello there"),
+            _event(5000, 1000, "later"),
+            _event(1000, 2000, "Hello there"),
+        ]
+    }
+    assert parse_captions(data) == [
+        Word(1.0, 2.0, "Hello"),
+        Word(2.0, 3.0, "there"),
+        Word(5.0, 6.0, "later"),
+    ]
+
+
+def test_parse_captions_duplicate_check_happens_before_event_end_clamping():
+    data = {
+        "events": [
+            _event(1000, 2000, "Hello there"),
+            _event(1000, 2000, "Hello there"),
+        ]
+    }
+    assert parse_captions(data) == [
+        Word(1.0, 2.0, "Hello"),
+        Word(2.0, 3.0, "there"),
+    ]
+
+
+def test_parse_captions_keeps_repeated_line_at_another_time():
+    data = {
+        "events": [
+            _event(1000, 2000, "same words"),
+            _event(9000, 2000, "same words"),
+        ]
+    }
+    assert parse_captions(data) == [
+        Word(1.0, 2.0, "same"),
+        Word(2.0, 3.0, "words"),
+        Word(9.0, 10.0, "same"),
+        Word(10.0, 11.0, "words"),
+    ]
+
+
+def test_parse_captions_keeps_different_lines_starting_together():
+    data = {"events": [_event(1000, 2000, "left"), _event(1000, 2000, "right")]}
+    assert parse_captions(data) == [
+        Word(1.0, 1.0, "left"),
+        Word(1.0, 3.0, "right"),
+    ]
+
+
+def test_parse_captions_same_start_different_duration_not_duplicate():
+    data = {
+        "events": [
+            _event(1000, 2000, "Hello there"),
+            _event(1000, 4000, "Hello there"),
+        ]
+    }
+    assert parse_captions(data) == [
+        Word(1.0, 1.0, "Hello"),
+        Word(1.0, 1.0, "there"),
+        Word(1.0, 3.0, "Hello"),
+        Word(3.0, 5.0, "there"),
+    ]
+
+
+def test_parse_captions_same_time_segments_share_time_equally():
+    data = {"events": [_event(0, 2000, "One two", "three four")]}
+    assert parse_captions(data) == [
+        Word(0.0, 0.5, "One"),
+        Word(0.5, 1.0, "two"),
+        Word(1.0, 1.5, "three"),
+        Word(1.5, 2.0, "four"),
+    ]
+
+
 def _fake_yt_dlp(
     monkeypatch,
     info=None,
