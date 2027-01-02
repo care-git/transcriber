@@ -22,6 +22,8 @@ def load_file(path: Path) -> Audio:
             "error",
             "-i",
             str(path.absolute()),
+            "-af",
+            "aresample=async=1:first_pts=0",
             "-vn",
             "-ac",
             "1",
